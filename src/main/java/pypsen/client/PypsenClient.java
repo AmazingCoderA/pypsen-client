@@ -30,7 +30,6 @@ import net.minecraft.world.RaycastContext;
 import org.lwjgl.glfw.GLFW;
 
 import java.io.File;
-import java.io.FileWriter;
 import java.nio.file.Files;
 import java.util.*;
 
@@ -194,9 +193,10 @@ public class PypsenClient implements ClientModInitializer {
     private static Vec3d freecamPos = null;
     private static float freecamYaw = 0, freecamPitch = 0;
     private static int totemTimer = 0, totemStep = 0, totemTargetSlot = -1;
-    private static long lastTimeUpdate = 0;
+    private static long lastTimeUpdate = 0, lastWorldTime = 0;
     private static long crasherStartTime = 0;
     private static float currentTps = 20.0f;
+    private static int lastPing = -1;
 
     private static final Block[] DEFAULT_XRAY_BLOCKS = {
             Blocks.DIAMOND_ORE, Blocks.DEEPSLATE_DIAMOND_ORE, Blocks.IRON_ORE, Blocks.DEEPSLATE_IRON_ORE,
@@ -331,12 +331,14 @@ public class PypsenClient implements ClientModInitializer {
                 // TPS & Ping
                 lines.add("");
                 lines.add("§7TPS: §f" + String.format("%.1f", currentTps));
-                if (mc.getNetworkHandler() != null && mc.getNetworkHandler().getPlayerListEntry(mc.player.getUuid()) != null) {
-                    lines.add("§7Ping: §f" + mc.getNetworkHandler().getPlayerListEntry(mc.player.getUuid()).getLatency() + "ms");
+                if (lastPing >= 0) {
+                    lines.add("§7Ping: §f" + lastPing + "ms");
                 }
 
+                int maxY = mc.getWindow().getScaledHeight() - 12;
                 int y = 4;
                 for (String s : lines) {
+                    if (y > maxY) break;
                     ctx.drawTextWithShadow(mc.textRenderer, Text.literal(s), 4, y, 0xFFFFFF);
                     y += 11;
                 }
@@ -401,36 +403,66 @@ public class PypsenClient implements ClientModInitializer {
                 }
             }
 
-            // ── TPS CALCULATION ──
+            // ── TPS / PING ──
+            // TPS is measured from the world game time instead of being faked
+            // from latency; ping is reported separately in the HUD.
             long now = System.currentTimeMillis();
-            if (now - lastTimeUpdate > 1000) {
-                if (mc.getNetworkHandler() != null && mc.getNetworkHandler().getPlayerListEntry(p.getUuid()) != null) {
-                    int ping = mc.getNetworkHandler().getPlayerListEntry(p.getUuid()).getLatency();
-                    // Simple approximation based on ping for visual effect if real TPS is unavailable
-                    currentTps = 20.0f - (ping > 100 ? (ping / 1000.0f) : 0);
-                    if (currentTps < 0) currentTps = 0;
+            if (now - lastTimeUpdate >= 1000L) {
+                long worldTime = mc.world.getTime();
+                if (lastTimeUpdate != 0L && worldTime >= lastWorldTime) {
+                    long elapsed = Math.max(1L, now - lastTimeUpdate);
+                    float measured = MathHelper.clamp((worldTime - lastWorldTime) * 1000f / elapsed, 0f, 20f);
+                    currentTps += (measured - currentTps) * 0.5f;
                 }
+                lastWorldTime = worldTime;
                 lastTimeUpdate = now;
+                if (mc.getNetworkHandler() != null && mc.getNetworkHandler().getPlayerListEntry(p.getUuid()) != null) {
+                    lastPing = mc.getNetworkHandler().getPlayerListEntry(p.getUuid()).getLatency();
+                }
             }
 
             // ── PANIC KEY ──
             if (wasPressed(handle, keyPanic)) {
                 panicOn = !panicOn;
                 if (panicOn) {
+                    boolean wasFreecam = freecamOn;
                     speedOn = auraOn = hitboxOn = flyOn = xrayOn = velocityOn = aimOn = visualsOn = false;
                     strafeOn = noclipOn = antiFlagOn = autoClickerOn = triggerBotOn = freecamOn = playerEspOn = false;
                     autoTotemOn = aimLockOn = fullBrightOn = nameHiderOn = spiderOn = noWebOn = freezeOn = false;
                     jesusOn = false;
                     airJumpOn = noFallOn = serverCrasherOn = baseFinderOn = false;
+                    godModeOn = autoArmorOn = fastBowOn = dropAllItems = false;
                     ambientOn = spinOn = false;
                     creativeDropOn = creativeDupeOn = false;
                     flyCreativeMimic = false;
+                    // Restore every client-side state the modules may have changed.
+                    applyFlyCreativeMimic(p, false);
+                    p.noClip = false;
+                    if (!p.isCreative() && !p.isSpectator()) p.getAbilities().flying = false;
+                    if (wasFreecam && freecamPos != null) {
+                        p.setPosition(freecamPos);
+                        p.setYaw(freecamYaw);
+                        p.setPitch(freecamPitch);
+                        p.setVelocity(0, 0, 0);
+                    }
+                    freecamPos = null;
+                    currentTarget = null;
+                    isRotating = false;
                     PypsenFeatures.panic();
                     mc.worldRenderer.reload();
                 }
+                // Drop stale key-down state (keep the panic key itself so it can toggle back).
+                pressedKeys.removeIf(k -> k != keyPanic);
             }
 
             if (panicOn) return;
+
+            // Credit a kill for the target that died since the previous tick.
+            if (currentTarget != null && currentTarget.getHealth() <= 0f) {
+                PypsenFeatures.registerKill(currentTarget);
+                currentTarget = null;
+                isRotating = false;
+            }
 
             // ── FRIENDS (MIDDLE CLICK) ──
             boolean middleClickDown = GLFW.glfwGetMouseButton(handle, GLFW.GLFW_MOUSE_BUTTON_MIDDLE) == GLFW.GLFW_PRESS;
@@ -490,6 +522,7 @@ public class PypsenClient implements ClientModInitializer {
                             p.setPitch(freecamPitch);
                             p.setVelocity(0, 0, 0);
                         }
+                        freecamPos = null;
                     }
                 }
                 if (wasPressed(handle, keyXray)) {
@@ -1836,7 +1869,7 @@ public class PypsenClient implements ClientModInitializer {
 
     private static String xrayBlockNames() {
         List<String> names = new ArrayList<>();
-        for (Block b : XRAY_BLOCKS) names.add(b.getName().getString());
+        for (Block b : XRAY_BLOCKS) names.add(Registries.BLOCK.getId(b).toString());
         Collections.sort(names);
         return String.join(",", names);
     }
@@ -1844,10 +1877,27 @@ public class PypsenClient implements ClientModInitializer {
     private static void loadXrayBlockNames(String encoded) {
         XRAY_BLOCKS.clear();
         if (encoded.trim().isEmpty()) return;
-        Set<String> wanted = new HashSet<>(Arrays.asList(encoded.split(",")));
-        Registries.BLOCK.forEach(b -> {
-            if (wanted.contains(b.getName().getString())) XRAY_BLOCKS.add(b);
-        });
+        for (String token : encoded.split(",")) {
+            String t = token.trim();
+            if (t.isEmpty()) continue;
+            Block byId = null;
+            try {
+                net.minecraft.util.Identifier id = net.minecraft.util.Identifier.tryParse(t);
+                if (id != null) byId = Registries.BLOCK.get(id);
+            } catch (Exception ignored) {
+            }
+            if (byId != null && byId != Blocks.AIR && byId != Blocks.CAVE_AIR && byId != Blocks.VOID_AIR) {
+                XRAY_BLOCKS.add(byId);
+                continue;
+            }
+            // Backwards compatibility with configs that stored localized names.
+            for (Block b : Registries.BLOCK) {
+                if (b.getName().getString().equalsIgnoreCase(t)) {
+                    XRAY_BLOCKS.add(b);
+                    break;
+                }
+            }
+        }
     }
 
     public static void resetXrayBlocks() {
@@ -1887,13 +1937,10 @@ public class PypsenClient implements ClientModInitializer {
     }
 
     public static UUID offlineUuid(String name) {
-        String key = "OfflinePlayer:" + sanitizeEntry(name).toLowerCase(Locale.ROOT);
-        long high = 0, low = 0;
-        for (byte b : key.getBytes(java.nio.charset.StandardCharsets.UTF_8)) {
-            high = 31L * high + (b & 0xff);
-            low = 37L * low + (b & 0xff);
-        }
-        return new UUID(high, low);
+        // Same algorithm the vanilla server uses in offline mode: an MD5 (v3)
+        // UUID of "OfflinePlayer:<exact name>". Case matters.
+        String key = "OfflinePlayer:" + sanitizeEntry(name);
+        return UUID.nameUUIDFromBytes(key.getBytes(java.nio.charset.StandardCharsets.UTF_8));
     }
 
     /** Changes only the local client session; no token or launcher files are touched. */
@@ -1933,12 +1980,27 @@ public class PypsenClient implements ClientModInitializer {
                 return false;
             }
             boolean set = false;
+            // Prefer the field literally named "session": checking only the type
+            // could overwrite an unrelated Object-typed field.
+            java.lang.reflect.Field sessionField = null;
             for (java.lang.reflect.Field f : mc.getClass().getDeclaredFields()) {
-                if (!f.getType().isAssignableFrom(replacement.getClass())) continue;
-                f.setAccessible(true);
-                f.set(mc, replacement);
+                if (f.getType().isInstance(replacement) && f.getName().toLowerCase(Locale.ROOT).contains("session")) {
+                    sessionField = f;
+                    break;
+                }
+            }
+            if (sessionField == null) {
+                for (java.lang.reflect.Field f : mc.getClass().getDeclaredFields()) {
+                    if (f.getType() == replacement.getClass()) {
+                        sessionField = f;
+                        break;
+                    }
+                }
+            }
+            if (sessionField != null) {
+                sessionField.setAccessible(true);
+                sessionField.set(mc, replacement);
                 set = true;
-                break;
             }
             if (!set) {
                 accountStatus = "\u00a7cSession field not found";
@@ -1954,8 +2016,11 @@ public class PypsenClient implements ClientModInitializer {
     }
 
     public static void addAccount(String rawName) {
-        String name = sanitizeEntry(rawName);
-        if (name.isEmpty()) return;
+        String name = sanitizeEntry(rawName).replace(" ", "_").replace(".", "_");
+        if (!name.matches("[A-Za-z0-9_]{1,16}")) {
+            accountStatus = "\u00a7cUse 1-16 letters, digits or underscores";
+            return;
+        }
         int existing = accountNames.indexOf(name);
         if (existing >= 0) {
             selectedAccount = existing;
@@ -2474,7 +2539,7 @@ public class PypsenClient implements ClientModInitializer {
     }
 
     private static int getHealthColor(float hp, float maxHp) {
-        float ratio = hp / maxHp;
+        float ratio = maxHp <= 0f ? 0f : hp / maxHp;
         if (ratio > 0.75f) return 0xFF00FF00; // Green
         if (ratio > 0.5f) return 0xFFFFFF00;  // Yellow
         if (ratio > 0.25f) return 0xFFFF8800; // Orange
@@ -2620,20 +2685,24 @@ public class PypsenClient implements ClientModInitializer {
 
             float minSx = Float.POSITIVE_INFINITY, minSy = Float.POSITIVE_INFINITY;
             float maxSx = Float.NEGATIVE_INFINITY, maxSy = Float.NEGATIVE_INFINITY;
-            boolean fullyVisible = true;
+            int visibleCorners = 0;
 
             for (int i = 0; i < 8; i++) {
                 double px = (i & 1) == 0 ? minX : maxX;
                 double py = (i & 2) == 0 ? minY : maxY;
                 double pz = (i & 4) == 0 ? minZ : maxZ;
                 float[] s = projectToScreen(new Vec3d(px, py, pz), camPos, right, up, forward, focal, sw, sh);
-                if (s == null) { fullyVisible = false; break; }
+                // Corners behind the camera are skipped instead of hiding the
+                // whole box, so an enemy partially off-screen still renders.
+                if (s == null) continue;
+                visibleCorners++;
                 minSx = Math.min(minSx, s[0]);
                 minSy = Math.min(minSy, s[1]);
                 maxSx = Math.max(maxSx, s[0]);
                 maxSy = Math.max(maxSy, s[1]);
             }
-            if (!fullyVisible || maxSx < minSx || maxSy < minSy) continue;
+            if (visibleCorners == 0 || maxSx < minSx || maxSy < minSy) continue;
+            if (maxSx < 0f || minSx > sw || maxSy < 0f || minSy > sh) continue;
 
             int x1 = MathHelper.clamp((int) minSx, 0, sw);
             int y1 = MathHelper.clamp((int) minSy, 0, sh);
@@ -2705,11 +2774,41 @@ public class PypsenClient implements ClientModInitializer {
         };
     }
 
+    /** Single source of truth for the 29 bindable actions used by both GUIs. */
+    public static int getKeyBind(int id) {
+        return switch (id) {
+            case 0 -> keySpeed; case 1 -> keyAura; case 2 -> keyHitbox; case 3 -> keyFly;
+            case 4 -> keyXray; case 5 -> keyVelocity; case 6 -> keyAim; case 7 -> keyStrafe;
+            case 8 -> keyVisuals; case 9 -> keyMenu; case 10 -> keyAutoClicker; case 11 -> keyNoclip;
+            case 12 -> keyAntiFlag; case 13 -> keyTriggerBot; case 14 -> keyPanic; case 15 -> keyFreecam;
+            case 16 -> keyAutoTotem; case 17 -> keyAimLock; case 18 -> keySpider; case 19 -> keyNoWeb;
+            case 20 -> keyFreeze; case 21 -> keyCrasher; case 22 -> keyGodMode; case 23 -> keyAutoArmor;
+            case 24 -> keyFastBow; case 25 -> keyAirJump; case 26 -> keyNoFall; case 27 -> keyJesus;
+            case 28 -> keyEsp;
+            default -> GLFW.GLFW_KEY_UNKNOWN;
+        };
+    }
+
+    public static void setKeyBind(int id, int key) {
+        switch (id) {
+            case 0 -> keySpeed = key; case 1 -> keyAura = key; case 2 -> keyHitbox = key; case 3 -> keyFly = key;
+            case 4 -> keyXray = key; case 5 -> keyVelocity = key; case 6 -> keyAim = key; case 7 -> keyStrafe = key;
+            case 8 -> keyVisuals = key; case 9 -> keyMenu = key; case 10 -> keyAutoClicker = key; case 11 -> keyNoclip = key;
+            case 12 -> keyAntiFlag = key; case 13 -> keyTriggerBot = key; case 14 -> keyPanic = key; case 15 -> keyFreecam = key;
+            case 16 -> keyAutoTotem = key; case 17 -> keyAimLock = key; case 18 -> keySpider = key; case 19 -> keyNoWeb = key;
+            case 20 -> keyFreeze = key; case 21 -> keyCrasher = key; case 22 -> keyGodMode = key; case 23 -> keyAutoArmor = key;
+            case 24 -> keyFastBow = key; case 25 -> keyAirJump = key; case 26 -> keyNoFall = key; case 27 -> keyJesus = key;
+            case 28 -> keyEsp = key;
+            default -> { }
+        }
+    }
+
     // ══════════ CONFIG SYSTEM ══════════
     public static void saveConfig() {
-        try {
-            File file = new File(MinecraftClient.getInstance().runDirectory, "pypsen_config.txt");
-            FileWriter writer = new FileWriter(file);
+        File file = new File(MinecraftClient.getInstance().runDirectory, "pypsen_config.txt");
+        File tmp = new File(MinecraftClient.getInstance().runDirectory, "pypsen_config.txt.tmp");
+        try (java.io.BufferedWriter writer = Files.newBufferedWriter(tmp.toPath(),
+                java.nio.charset.StandardCharsets.UTF_8)) {
             writer.write("speedVal=" + speedVal + "\n");
             writer.write("auraRange=" + auraRange + "\n");
             writer.write("hitboxVal=" + hitboxVal + "\n");
@@ -2852,6 +2951,34 @@ public class PypsenClient implements ClientModInitializer {
             writer.write("noHurtCamOn=" + noHurtCamOn + "\n");
             writer.write("playerEspOn=" + playerEspOn + "\n");
             writer.write("shieldBreaker=" + shieldBreaker + "\n");
+            writer.write("keyMenu=" + keyMenu + "\n");
+            writer.write("keySpeed=" + keySpeed + "\n");
+            writer.write("keyAura=" + keyAura + "\n");
+            writer.write("keyFly=" + keyFly + "\n");
+            writer.write("keyXray=" + keyXray + "\n");
+            writer.write("keyHitbox=" + keyHitbox + "\n");
+            writer.write("keyVelocity=" + keyVelocity + "\n");
+            writer.write("keyAim=" + keyAim + "\n");
+            writer.write("keyVisuals=" + keyVisuals + "\n");
+            writer.write("keyStrafe=" + keyStrafe + "\n");
+            writer.write("keyNoclip=" + keyNoclip + "\n");
+            writer.write("keyAntiFlag=" + keyAntiFlag + "\n");
+            writer.write("keyAutoClicker=" + keyAutoClicker + "\n");
+            writer.write("keyTriggerBot=" + keyTriggerBot + "\n");
+            writer.write("keyPanic=" + keyPanic + "\n");
+            writer.write("keyFreecam=" + keyFreecam + "\n");
+            writer.write("keyAutoTotem=" + keyAutoTotem + "\n");
+            writer.write("keyAimLock=" + keyAimLock + "\n");
+            writer.write("keySpider=" + keySpider + "\n");
+            writer.write("keyNoWeb=" + keyNoWeb + "\n");
+            writer.write("keyFreeze=" + keyFreeze + "\n");
+            writer.write("keyCrasher=" + keyCrasher + "\n");
+            writer.write("keyGodMode=" + keyGodMode + "\n");
+            writer.write("keyAutoArmor=" + keyAutoArmor + "\n");
+            writer.write("keyFastBow=" + keyFastBow + "\n");
+            writer.write("keyAirJump=" + keyAirJump + "\n");
+            writer.write("keyNoFall=" + keyNoFall + "\n");
+            writer.write("keyJesus=" + keyJesus + "\n");
             writer.write("keyEsp=" + keyEsp + "\n");
             writer.write("hudOn=" + hudOn + "\n");
             writer.write("targetHudOn=" + targetHudOn + "\n");
@@ -2882,9 +3009,20 @@ public class PypsenClient implements ClientModInitializer {
             writer.write("triggerFov=" + triggerFov + "\n");
             writer.write("friends=" + String.join(",", friends) + "\n");
             PypsenFeatures.save(writer);
-            writer.close();
         } catch (Exception e) {
             e.printStackTrace();
+            return;
+        }
+        try {
+            Files.move(tmp.toPath(), file.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                    java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+        } catch (Exception atomicFailed) {
+            try {
+                Files.move(tmp.toPath(), file.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            } catch (Exception e) {
+                e.printStackTrace();
+            }
         }
     }
 
@@ -2892,7 +3030,10 @@ public class PypsenClient implements ClientModInitializer {
         try {
             File file = new File(MinecraftClient.getInstance().runDirectory, "pypsen_config.txt");
             if (!file.exists()) return;
-            List<String> lines = Files.readAllLines(file.toPath());
+            // Decode leniently: an old config written in the platform charset
+            // must not abort loading with MalformedInputException.
+            String raw = new String(Files.readAllBytes(file.toPath()), java.nio.charset.StandardCharsets.UTF_8);
+            List<String> lines = Arrays.asList(raw.split("\\R"));
             customBypassNames.clear();
             accountNames.clear();
             for (String line : lines) {
@@ -2900,6 +3041,7 @@ public class PypsenClient implements ClientModInitializer {
                 if (parts.length < 2) continue;
                 String key = parts[0];
                 String val = parts[1];
+                try {
                 switch (key) {
                     case "speedVal" -> speedVal = Float.parseFloat(val);
                     case "auraRange" -> auraRange = Float.parseFloat(val);
@@ -3050,6 +3192,34 @@ public class PypsenClient implements ClientModInitializer {
                     case "playerEspOn" -> playerEspOn = Boolean.parseBoolean(val);
                     case "shieldBreaker" -> shieldBreaker = Boolean.parseBoolean(val);
                     case "keyEsp" -> keyEsp = Integer.parseInt(val);
+                    case "keyMenu" -> keyMenu = Integer.parseInt(val);
+                    case "keySpeed" -> keySpeed = Integer.parseInt(val);
+                    case "keyAura" -> keyAura = Integer.parseInt(val);
+                    case "keyFly" -> keyFly = Integer.parseInt(val);
+                    case "keyXray" -> keyXray = Integer.parseInt(val);
+                    case "keyHitbox" -> keyHitbox = Integer.parseInt(val);
+                    case "keyVelocity" -> keyVelocity = Integer.parseInt(val);
+                    case "keyAim" -> keyAim = Integer.parseInt(val);
+                    case "keyVisuals" -> keyVisuals = Integer.parseInt(val);
+                    case "keyStrafe" -> keyStrafe = Integer.parseInt(val);
+                    case "keyNoclip" -> keyNoclip = Integer.parseInt(val);
+                    case "keyAntiFlag" -> keyAntiFlag = Integer.parseInt(val);
+                    case "keyAutoClicker" -> keyAutoClicker = Integer.parseInt(val);
+                    case "keyTriggerBot" -> keyTriggerBot = Integer.parseInt(val);
+                    case "keyPanic" -> keyPanic = Integer.parseInt(val);
+                    case "keyFreecam" -> keyFreecam = Integer.parseInt(val);
+                    case "keyAutoTotem" -> keyAutoTotem = Integer.parseInt(val);
+                    case "keyAimLock" -> keyAimLock = Integer.parseInt(val);
+                    case "keySpider" -> keySpider = Integer.parseInt(val);
+                    case "keyNoWeb" -> keyNoWeb = Integer.parseInt(val);
+                    case "keyFreeze" -> keyFreeze = Integer.parseInt(val);
+                    case "keyCrasher" -> keyCrasher = Integer.parseInt(val);
+                    case "keyGodMode" -> keyGodMode = Integer.parseInt(val);
+                    case "keyAutoArmor" -> keyAutoArmor = Integer.parseInt(val);
+                    case "keyFastBow" -> keyFastBow = Integer.parseInt(val);
+                    case "keyAirJump" -> keyAirJump = Integer.parseInt(val);
+                    case "keyNoFall" -> keyNoFall = Integer.parseInt(val);
+                    case "keyJesus" -> keyJesus = Integer.parseInt(val);
                     case "hudOn" -> hudOn = Boolean.parseBoolean(val);
                     case "targetHudOn" -> targetHudOn = Boolean.parseBoolean(val);
                     case "fakeName" -> fakeName = val;
@@ -3083,10 +3253,26 @@ public class PypsenClient implements ClientModInitializer {
                     }
                     default -> PypsenFeatures.load(key, val);
                 }
+                } catch (RuntimeException badLine) {
+                    // A single malformed/hand-edited value must not abort the
+                    // whole config load and leave every later option defaulted.
+                    System.out.println("[pypsen] Ignoring bad config line: " + line);
+                }
             }
 
             // Keep every parsed value inside the range the GUI and modes expect.
             espRange = MathHelper.clamp(espRange, 5f, 256f);
+            hitboxVal = MathHelper.clamp(hitboxVal, 0.1f, 3f);
+            speedVal = MathHelper.clamp(speedVal, 0.1f, 100f);
+            auraRange = MathHelper.clamp(auraRange, 1f, 20f);
+            flySpeed = MathHelper.clamp(flySpeed, 0.1f, 50f);
+            clickerCps = MathHelper.clamp(clickerCps, 1f, 50f);
+            autoTotemHealth = MathHelper.clamp(autoTotemHealth, 1f, 20f);
+            auraAimJitter = MathHelper.clamp(auraAimJitter, 0f, 1f);
+            auraStickiness = MathHelper.clamp(auraStickiness, 0f, 100f);
+            auraRotCurve = MathHelper.clamp(auraRotCurve, 0f, 100f);
+            auraRotSpeed = MathHelper.clamp(auraRotSpeed, 1f, 180f);
+            auraFov = MathHelper.clamp(auraFov, 10f, 360f);
             triggerRange = MathHelper.clamp(triggerRange, 1f, 12f);
             triggerCps = MathHelper.clamp(triggerCps, 1f, 50f);
             triggerCooldown = MathHelper.clamp(triggerCooldown, 0f, 1f);
@@ -3452,7 +3638,7 @@ public class PypsenClient implements ClientModInitializer {
             int y = 30 + scroll;
 
             // Save Config Button
-            addDrawableChild(ButtonWidget.builder(Text.literal("\u00a7b\u25BC Save Config to Documents \u25BC"), b -> {
+            addDrawableChild(ButtonWidget.builder(Text.literal("\u00a7b\u25BC Save Config \u25BC"), b -> {
                 saveConfig();
             }).dimensions(x, y, w, 20).build()); y += 26;
 
@@ -3585,6 +3771,7 @@ public class PypsenClient implements ClientModInitializer {
                         MinecraftClient.getInstance().player.setPitch(freecamPitch);
                         MinecraftClient.getInstance().player.setVelocity(0, 0, 0);
                     }
+                    freecamPos = null;
                 }
                 rebuild();
             }, keyFreecam, 15); y += 26;
@@ -3603,7 +3790,7 @@ public class PypsenClient implements ClientModInitializer {
             y = section(x, y, w, "\u00a75AimLock (Hard Lock)", aimLockOn, b -> { aimLockOn = !aimLockOn; rebuild(); }, keyAimLock, 17); y += 4;
 
             y = section(x, y, w, "Hitbox", hitboxOn, b -> { hitboxOn = !hitboxOn; rebuild(); }, keyHitbox, 2);
-            addDrawableChild(slider(x, y, w, "Size (Cube)", 0.1f, 1000f, hitboxVal, v -> hitboxVal = v)); y += 22;
+            addDrawableChild(slider(x, y, w, "Size (Cube)", 0.1f, 3f, hitboxVal, v -> hitboxVal = v)); y += 22;
             addDrawableChild(ButtonWidget.builder(Text.literal("Render Fix: " + (hitboxFix ? "\u00a7aON" : "\u00a7cOFF")), b -> { hitboxFix = !hitboxFix; rebuild(); }).dimensions(x, y, w, 20).build()); y += 26;
 
             y = section(x, y, w, "Velocity (Anti-KB)", velocityOn, b -> { velocityOn = !velocityOn; rebuild(); }, keyVelocity, 5);
@@ -3759,37 +3946,7 @@ public class PypsenClient implements ClientModInitializer {
         @Override
         public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
             if (bindingTarget >= 0 && keyCode != GLFW.GLFW_KEY_ESCAPE) {
-                switch (bindingTarget) {
-                    case 0 -> keySpeed       = keyCode;
-                    case 1 -> keyAura        = keyCode;
-                    case 2 -> keyHitbox      = keyCode;
-                    case 3 -> keyFly         = keyCode;
-                    case 4 -> keyXray        = keyCode;
-                    case 5 -> keyVelocity    = keyCode;
-                    case 6 -> keyAim         = keyCode;
-                    case 7 -> keyStrafe      = keyCode;
-                    case 8 -> keyVisuals     = keyCode;
-                    case 9 -> keyMenu        = keyCode;
-                    case 10 -> keyAutoClicker= keyCode;
-                    case 11 -> keyNoclip     = keyCode;
-                    case 12 -> keyAntiFlag   = keyCode;
-                    case 13 -> keyTriggerBot = keyCode;
-                    case 14 -> keyPanic      = keyCode;
-                    case 15 -> keyFreecam    = keyCode;
-                    case 16 -> keyAutoTotem  = keyCode;
-                    case 17 -> keyAimLock    = keyCode;
-                    case 18 -> keySpider     = keyCode;
-                    case 19 -> keyNoWeb      = keyCode;
-                    case 20 -> keyFreeze     = keyCode;
-                    case 21 -> keyCrasher    = keyCode;
-                    case 22 -> keyGodMode    = keyCode;
-                    case 23 -> keyAutoArmor  = keyCode;
-                    case 24 -> keyFastBow    = keyCode;
-                    case 25 -> keyAirJump    = keyCode;
-                    case 26 -> keyNoFall     = keyCode;
-                    case 27 -> keyJesus      = keyCode;
-                    case 28 -> keyEsp        = keyCode;
-                }
+                setKeyBind(bindingTarget, keyCode);
                 bindingTarget = -1;
                 rebuild();
                 return true;
@@ -3803,43 +3960,21 @@ public class PypsenClient implements ClientModInitializer {
         }
 
         @Override
-        public boolean mouseScrolled(double mouseX, double mouseY, double amount) {
-            if (bindingTarget >= 0) {
-                switch (bindingTarget) {
-                    case 0 -> keySpeed       = GLFW.GLFW_KEY_UNKNOWN;
-                    case 1 -> keyAura        = GLFW.GLFW_KEY_UNKNOWN;
-                    case 2 -> keyHitbox      = GLFW.GLFW_KEY_UNKNOWN;
-                    case 3 -> keyFly         = GLFW.GLFW_KEY_UNKNOWN;
-                    case 4 -> keyXray        = GLFW.GLFW_KEY_UNKNOWN;
-                    case 5 -> keyVelocity    = GLFW.GLFW_KEY_UNKNOWN;
-                    case 6 -> keyAim         = GLFW.GLFW_KEY_UNKNOWN;
-                    case 7 -> keyStrafe      = GLFW.GLFW_KEY_UNKNOWN;
-                    case 8 -> keyVisuals     = GLFW.GLFW_KEY_UNKNOWN;
-                    case 9 -> keyMenu        = GLFW.GLFW_KEY_UNKNOWN;
-                    case 10 -> keyAutoClicker= GLFW.GLFW_KEY_UNKNOWN;
-                    case 11 -> keyNoclip     = GLFW.GLFW_KEY_UNKNOWN;
-                    case 12 -> keyAntiFlag   = GLFW.GLFW_KEY_UNKNOWN;
-                    case 13 -> keyTriggerBot = GLFW.GLFW_KEY_UNKNOWN;
-                    case 14 -> keyPanic      = GLFW.GLFW_KEY_UNKNOWN;
-                    case 15 -> keyFreecam    = GLFW.GLFW_KEY_UNKNOWN;
-                    case 16 -> keyAutoTotem  = GLFW.GLFW_KEY_UNKNOWN;
-                    case 17 -> keyAimLock    = GLFW.GLFW_KEY_UNKNOWN;
-                    case 18 -> keySpider     = GLFW.GLFW_KEY_UNKNOWN;
-                    case 19 -> keyNoWeb      = GLFW.GLFW_KEY_UNKNOWN;
-                    case 20 -> keyFreeze     = GLFW.GLFW_KEY_UNKNOWN;
-                    case 21 -> keyCrasher    = GLFW.GLFW_KEY_UNKNOWN;
-                    case 22 -> keyGodMode    = GLFW.GLFW_KEY_UNKNOWN;
-                    case 23 -> keyAutoArmor  = GLFW.GLFW_KEY_UNKNOWN;
-                    case 24 -> keyFastBow    = GLFW.GLFW_KEY_UNKNOWN;
-                    case 25 -> keyAirJump    = GLFW.GLFW_KEY_UNKNOWN;
-                    case 26 -> keyNoFall     = GLFW.GLFW_KEY_UNKNOWN;
-                    case 27 -> keyJesus      = GLFW.GLFW_KEY_UNKNOWN;
-                    case 28 -> keyEsp        = GLFW.GLFW_KEY_UNKNOWN;
-                }
+        public boolean mouseClicked(double mx, double my, int button) {
+            if (bindingTarget >= 0 && button == GLFW.GLFW_MOUSE_BUTTON_MIDDLE) {
+                setKeyBind(bindingTarget, GLFW.GLFW_KEY_UNKNOWN);
                 bindingTarget = -1;
                 rebuild();
                 return true;
             }
+            return super.mouseClicked(mx, my, button);
+        }
+
+        @Override
+        public boolean mouseScrolled(double mouseX, double mouseY, double amount) {
+            // Keep the key-binding dialog open while scrolling; the README
+            // documents middle click (not the wheel) as the unbind gesture.
+            if (bindingTarget >= 0) return true;
 
             scroll += (int)(amount * 25);
             if (scroll > 0) scroll = 0;
@@ -3878,7 +4013,7 @@ public class PypsenClient implements ClientModInitializer {
         public static int[] cX = {20, 180, 340, 500};
         public static int[] cY = {40, 40, 40, 40};
         public static Set<String> expanded = new HashSet<>();
-        private static boolean layoutInitialized = false;
+        private static int layoutWidth = -1, layoutHeight = -1;
         private int[] curY = new int[4];
         private int[] contentHeight = new int[4];
         private int[] scroll = new int[4];
@@ -3889,7 +4024,9 @@ public class PypsenClient implements ClientModInitializer {
         public ModernGuiScreen() { super(Text.literal("Modern GUI")); }
 
         private void resetLayout() {
-            if (layoutInitialized) return;
+            if (layoutWidth == width && layoutHeight == height) return;
+            layoutWidth = width;
+            layoutHeight = height;
             int cw = 150, gap = 8;
             int total = cw * 4 + gap * 3;
             if (width >= total + 16) {
@@ -3905,7 +4042,6 @@ public class PypsenClient implements ClientModInitializer {
                 cX = new int[]{left, right, left, right};
                 cY = new int[]{36, 36, Math.max(36, height / 2), Math.max(36, height / 2)};
             }
-            layoutInitialized = true;
         }
 
         @Override
@@ -4004,7 +4140,7 @@ public class PypsenClient implements ClientModInitializer {
             });
             addMod(0, "AimLock", aimLockOn, v->aimLockOn=v, null);
             addMod(0, "Hitbox", hitboxOn, v->hitboxOn=v, () -> {
-                addS(0, "Size", 0.1f, 1000f, hitboxVal, v->hitboxVal=v);
+                addS(0, "Size", 0.1f, 3f, hitboxVal, v->hitboxVal=v);
                 addB(0, "Render Fix", hitboxFix, v->hitboxFix=v);
             });
             addMod(0, "AntiBot", antiBotOn, v->antiBotOn=v, null);
@@ -4155,6 +4291,7 @@ public class PypsenClient implements ClientModInitializer {
                             client.player.setPitch(freecamPitch);
                             client.player.setVelocity(0, 0, 0);
                         }
+                        freecamPos = null;
                     }
                 }
             }, null);
@@ -4241,17 +4378,7 @@ public class PypsenClient implements ClientModInitializer {
         }
 
         private int getKeyCode(int id) {
-            return switch(id) {
-                case 0 -> keySpeed; case 1 -> keyAura; case 2 -> keyHitbox; case 3 -> keyFly;
-                case 4 -> keyXray; case 5 -> keyVelocity; case 6 -> keyAim; case 7 -> keyStrafe;
-                case 8 -> keyVisuals; case 9 -> keyMenu; case 10 -> keyAutoClicker; case 11 -> keyNoclip;
-                case 12 -> keyAntiFlag; case 13 -> keyTriggerBot; case 14 -> keyPanic; case 15 -> keyFreecam;
-                case 16 -> keyAutoTotem; case 17 -> keyAimLock; case 18 -> keySpider; case 19 -> keyNoWeb;
-                case 20 -> keyFreeze; case 21 -> keyCrasher; case 22 -> keyGodMode; case 23 -> keyAutoArmor;
-                case 24 -> keyFastBow; case 25 -> keyAirJump; case 26 -> keyNoFall; case 27 -> keyJesus;
-                case 28 -> keyEsp;
-                default -> GLFW.GLFW_KEY_UNKNOWN;
-            };
+            return getKeyBind(id);
         }
 
         private void addBind(int col, String label, int keyId) {
@@ -4266,23 +4393,7 @@ public class PypsenClient implements ClientModInitializer {
         public boolean mouseClicked(double mx, double my, int button) {
             if (bindingTarget != -1) {
                 if (button == 2) { // Middle click to unbind
-                    switch (bindingTarget) {
-                        case 0 -> keySpeed = GLFW.GLFW_KEY_UNKNOWN; case 1 -> keyAura = GLFW.GLFW_KEY_UNKNOWN;
-                        case 2 -> keyHitbox = GLFW.GLFW_KEY_UNKNOWN; case 3 -> keyFly = GLFW.GLFW_KEY_UNKNOWN;
-                        case 4 -> keyXray = GLFW.GLFW_KEY_UNKNOWN; case 5 -> keyVelocity = GLFW.GLFW_KEY_UNKNOWN;
-                        case 6 -> keyAim = GLFW.GLFW_KEY_UNKNOWN; case 7 -> keyStrafe = GLFW.GLFW_KEY_UNKNOWN;
-                        case 8 -> keyVisuals = GLFW.GLFW_KEY_UNKNOWN; case 9 -> keyMenu = GLFW.GLFW_KEY_UNKNOWN;
-                        case 10 -> keyAutoClicker = GLFW.GLFW_KEY_UNKNOWN; case 11 -> keyNoclip = GLFW.GLFW_KEY_UNKNOWN;
-                        case 12 -> keyAntiFlag = GLFW.GLFW_KEY_UNKNOWN; case 13 -> keyTriggerBot = GLFW.GLFW_KEY_UNKNOWN;
-                        case 14 -> keyPanic = GLFW.GLFW_KEY_UNKNOWN; case 15 -> keyFreecam = GLFW.GLFW_KEY_UNKNOWN;
-                        case 16 -> keyAutoTotem = GLFW.GLFW_KEY_UNKNOWN; case 17 -> keyAimLock = GLFW.GLFW_KEY_UNKNOWN;
-                        case 18 -> keySpider = GLFW.GLFW_KEY_UNKNOWN; case 19 -> keyNoWeb = GLFW.GLFW_KEY_UNKNOWN;
-                        case 20 -> keyFreeze = GLFW.GLFW_KEY_UNKNOWN; case 21 -> keyCrasher = GLFW.GLFW_KEY_UNKNOWN;
-                        case 22 -> keyGodMode = GLFW.GLFW_KEY_UNKNOWN; case 23 -> keyAutoArmor = GLFW.GLFW_KEY_UNKNOWN;
-                        case 24 -> keyFastBow = GLFW.GLFW_KEY_UNKNOWN; case 25 -> keyAirJump = GLFW.GLFW_KEY_UNKNOWN;
-                        case 26 -> keyNoFall = GLFW.GLFW_KEY_UNKNOWN; case 27 -> keyJesus = GLFW.GLFW_KEY_UNKNOWN;
-                        case 28 -> keyEsp = GLFW.GLFW_KEY_UNKNOWN;
-                    }
+                    setKeyBind(bindingTarget, GLFW.GLFW_KEY_UNKNOWN);
                     bindingTarget = -1;
                     rebuild();
                     return true;
@@ -4344,21 +4455,9 @@ public class PypsenClient implements ClientModInitializer {
                     return true;
                 }
                 switch (bindingTarget) {
-                    case 0 -> keySpeed = keyCode; case 1 -> keyAura = keyCode;
-                    case 2 -> keyHitbox = keyCode; case 3 -> keyFly = keyCode;
-                    case 4 -> keyXray = keyCode; case 5 -> keyVelocity = keyCode;
-                    case 6 -> keyAim = keyCode; case 7 -> keyStrafe = keyCode;
-                    case 8 -> keyVisuals = keyCode; case 9 -> keyMenu = keyCode;
-                    case 10 -> keyAutoClicker = keyCode; case 11 -> keyNoclip = keyCode;
-                    case 12 -> keyAntiFlag = keyCode; case 13 -> keyTriggerBot = keyCode;
-                    case 14 -> keyPanic = keyCode; case 15 -> keyFreecam = keyCode;
-                    case 16 -> keyAutoTotem = keyCode; case 17 -> keyAimLock = keyCode;
-                    case 18 -> keySpider = keyCode; case 19 -> keyNoWeb = keyCode;
-                    case 20 -> keyFreeze = keyCode; case 21 -> keyCrasher = keyCode;
-                    case 22 -> keyGodMode = keyCode; case 23 -> keyAutoArmor = keyCode;
-                    case 24 -> keyFastBow = keyCode; case 25 -> keyAirJump = keyCode;
-                    case 26 -> keyNoFall = keyCode; case 27 -> keyJesus = keyCode;
-                    case 28 -> keyEsp = keyCode;
+                    case 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14,
+                         15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28 -> setKeyBind(bindingTarget, keyCode);
+                    default -> { }
                 }
                 bindingTarget = -1;
                 rebuild();

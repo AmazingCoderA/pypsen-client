@@ -274,6 +274,7 @@ static String transformFor26(String src) {
 		'setStack'          : 'setItem',
 		'getScaledWidth'    : 'getGuiScaledWidth',
 		'getScaledHeight'   : 'getGuiScaledHeight',
+		'getTime'           : 'getGameTime',
 		'worldRenderer'     : 'levelRenderer',
 		'crosshairTarget'   : 'hitResult',
 		'interactionManager': 'gameMode',
@@ -325,10 +326,13 @@ static String transformFor26(String src) {
 	s = s.replaceAll('\\.syncId\\b', '.containerId')
 	s = s.replaceAll('\\.getHungerManager\\(\\)', '.getFoodData()')
 	s = s.replaceAll('Registries\\.ITEM\\.getId\\(', 'Registries.ITEM.getKey(')
+	s = s.replaceAll('Registries\\.BLOCK\\.getId\\(', 'Registries.BLOCK.getKey(')
+	s = s.replaceAll('Registries\\.BLOCK\\.get\\(', 'Registries.BLOCK.getValue(')
 	s = s.replaceAll('\\.multiply\\(noclipStep\\)', '.scale(noclipStep)')
 	s = s.replaceAll('mc\\.getConnection\\(\\)\\.send\\(new net\\.minecraft\\.network\\.packet\\.c2s\\.play\\.HandSwingC2SPacket\\(Hand\\.MAIN_HAND\\)\\)', 'Compat26.swing(mc.player)')
 	s = s.replaceAll('p\\.swingHand\\(Hand\\.MAIN_HAND\\)', 'Compat26.swing(p)')
 	s = s.replaceAll('p\\.swingHand\\(Hand\\.OFF_HAND\\)', 'Compat26.swing(p)')
+	s = s.replaceAll('p\\.swingHand\\([^)]*\\)', 'Compat26.swing(p)')
 	s = s.replaceAll('\\.getBlockPos\\(\\)\\.add\\(', '.blockPosition().offset(')
 	s = s.replaceAll('BlockHitResult\\) mc\\.hitResult\\)\\.blockPosition\\(\\)', 'BlockHitResult) mc.hitResult).getBlockPos()')
 	s = s.replaceAll('\\.getWidth\\(\\)', '.getBbWidth()')

@@ -1,6 +1,7 @@
 package pypsen.client;
 
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.minecraft.block.Block;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.render.Camera;
@@ -119,8 +120,10 @@ public final class PypsenFeatures {
     private static final List<double[]> training = new ArrayList<>();
     private static final List<String> killFeed = new ArrayList<>();
     private static final List<Long> killFeedTime = new ArrayList<>();
+    private static final Set<java.util.UUID> countedKills = new HashSet<>();
     private static final Random random = new Random();
     private static boolean flushing = false;
+    private static boolean weightsLoaded = false;
     private static double[] presetWeights = {0.35, 0.25, 0.20, 0.10, 0.10, 0.20, 0.02, 1.0};
     private static double[] weights = presetWeights.clone();
     private static LivingEntity aiTarget = null;
@@ -138,7 +141,8 @@ public final class PypsenFeatures {
     /** Called once by the main mod initializer. */
     public static void init(MinecraftClient mc) {
         runDir = mc.runDirectory;
-        applyPreset(aiPreset);
+        // Weights loaded from the config win over the preset on startup.
+        if (!weightsLoaded) applyPreset(aiPreset);
         loadAiFile(mc.runDirectory);
         if (aiAutoTrain) trainModel(aiTrainRounds);
         if (stealthOn) applyStealthMode(stealthMode);
@@ -239,9 +243,11 @@ public final class PypsenFeatures {
         combo++;
     }
 
-    private static void registerHit(LivingEntity target) {
-        registerHit();
-        if (target == null || target.isAlive()) return;
+    /** Registers a kill exactly once per entity, independent of the aura engine. */
+    public static void registerKill(LivingEntity target) {
+        if (target == null) return;
+        if (!countedKills.add(target.getUuid())) return;
+        if (countedKills.size() > 256) countedKills.clear();
         totalKills++;
         killFeed.add("\u00a7cKilled \u00a7f" + target.getName().getString());
         killFeedTime.add(System.currentTimeMillis());
@@ -249,6 +255,11 @@ public final class PypsenFeatures {
             killFeed.remove(0);
             killFeedTime.remove(0);
         }
+    }
+
+    private static void registerHit(LivingEntity target) {
+        registerHit();
+        if (target != null && target.getHealth() <= 0f) registerKill(target);
     }
 
     private static float stealthJitter() {
@@ -494,6 +505,10 @@ public final class PypsenFeatures {
     // ══════════ AI KILLAURA ══════════
 
     private static void tickAiAura(MinecraftClient mc, PlayerEntity p) {
+        if (aiTarget != null && aiTarget.getHealth() <= 0f) {
+            registerKill(aiTarget);
+            aiTarget = null;
+        }
         if (!aiAuraOn || PypsenClient.auraEngine == 0) { aiTarget = null; return; }
         if (!aiUseLearning) weights = presetWeights.clone();
 
@@ -543,7 +558,8 @@ public final class PypsenFeatures {
         long cooldown = (long) Math.max(1L, Math.round(20L / Math.max(1f, aiCps))) * 50L;
         long jitter = (long) Math.max(0f, aiTimingJitter);
         if (jitter > 0L) cooldown += (long) (random.nextDouble() * jitter);
-        if (now - lastAiAttack >= cooldown + (long) stealthJitter()) {
+        // Do not cancel eating/drinking or a charged bow with an aura swing.
+        if (!p.isUsingItem() && now - lastAiAttack >= cooldown + (long) stealthJitter()) {
             lastAiAttack = now;
             mc.interactionManager.attackEntity(p, best);
             p.swingHand(Hand.MAIN_HAND);
@@ -698,6 +714,8 @@ public final class PypsenFeatures {
 
     public static void resetLearning() {
         weights = presetWeights.clone();
+        normalizeWeights();
+        weightsLoaded = true;
         training.clear();
         samplesLoaded = 0;
         samplesLearned = 0;
@@ -719,6 +737,33 @@ public final class PypsenFeatures {
         weights = presetWeights.clone();
         normalizeWeights();
         presetWeights = weights.clone();
+        weightsLoaded = true;
+    }
+
+    /** Serializes the live model so learned weights survive a restart. */
+    public static String weightsString() {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < weights.length; i++) {
+            if (i > 0) sb.append(',');
+            sb.append(String.format(Locale.ROOT, "%.5f", weights[i]));
+        }
+        return sb.toString();
+    }
+
+    /** Loads a model written by {@link #weightsString()}; bad data is ignored. */
+    public static void loadWeights(String value) {
+        if (value == null) return;
+        String[] parts = value.split(",");
+        if (parts.length != weights.length) return;
+        double[] parsed = new double[weights.length];
+        try {
+            for (int i = 0; i < parts.length; i++) parsed[i] = Double.parseDouble(parts[i].trim());
+        } catch (NumberFormatException ex) {
+            return;
+        }
+        weights = parsed;
+        normalizeWeights();
+        weightsLoaded = true;
     }
 
     public static void loadAiFile(File runDir) {
@@ -730,7 +775,14 @@ public final class PypsenFeatures {
         try (BufferedReader r = Files.newBufferedReader(f.toPath(), StandardCharsets.UTF_8)) {
             String line;
             while ((line = r.readLine()) != null) {
-                String[] parts = line.trim().split(",");
+                line = line.trim();
+                if (line.isEmpty()) continue;
+                if (line.startsWith("#weights=")) {
+                    if (!weightsLoaded) loadWeights(line.substring("#weights=".length()));
+                    continue;
+                }
+                if (line.startsWith("#")) continue;
+                String[] parts = line.split(",");
                 double[] s;
                 if (parts.length >= 9) {
                     s = new double[9];
@@ -765,6 +817,8 @@ public final class PypsenFeatures {
     public static void saveAiFile(File runDir) {
         File f = new File(runDir, safeName(aiTrainFile));
         try (FileWriter w = new FileWriter(f, false)) {
+            w.write("#pypsen-ai-v1\n");
+            w.write("#weights=" + weightsString() + "\n");
             for (double[] s : training) {
                 StringBuilder line = new StringBuilder();
                 for (int i = 0; i < s.length; i++) {
@@ -784,7 +838,7 @@ public final class PypsenFeatures {
 
     // ══════════ CRYSTAL AURA ══════════
 
-    private static void tickCrystalAura(MinecraftClient mc, PlayerEntity p) {
+    private static void tickCrystalAura(MinecraftClient mc, net.minecraft.client.network.ClientPlayerEntity p) {
         if (!crystalAuraOn) return;
         int mode = clamp(crystalMode, 0, CRYSTAL_MODES.length - 1);
         long now = System.currentTimeMillis();
@@ -834,17 +888,68 @@ public final class PypsenFeatures {
         Vec3d placePos = crystalPosition(p, enemy);
         if (!canPlaceSafely(p, placePos, mode)) return;
 
-        float[] rot = rotations(p, enemy, placePos);
+        // Crystals can only be placed on obsidian/bedrock. Find a suitable
+        // block around the enemy and attack its top face; calling interactItem()
+        // alone would just use whatever the crosshair happens to point at.
+        net.minecraft.util.hit.BlockHitResult placeHit = findCrystalPlacement(mc, p, enemy, mode);
+        if (placeHit == null) return;
+        Vec3d actual = new Vec3d(placeHit.getBlockPos().getX() + 0.5,
+                placeHit.getBlockPos().getY() + 1.0,
+                placeHit.getBlockPos().getZ() + 0.5);
+        if (p.getCameraPosVec(1f).distanceTo(actual) > Math.max(1f, crystalPlaceRange)) return;
+        if (!canPlaceSafely(p, actual, mode)) return;
+
+        float[] rot = rotations(p, enemy, actual);
         p.setYaw(rot[0]);
         p.setPitch(rot[1]);
-        if (crystalOffHand) {
-            mc.interactionManager.interactItem(p, Hand.OFF_HAND);
-            p.swingHand(Hand.OFF_HAND);
-        } else {
-            mc.interactionManager.interactItem(p, Hand.MAIN_HAND);
-            p.swingHand(Hand.MAIN_HAND);
+
+        Hand hand = Hand.MAIN_HAND;
+        if (p.getMainHandStack().getItem() != net.minecraft.item.Items.END_CRYSTAL
+                && p.getOffHandStack().getItem() == net.minecraft.item.Items.END_CRYSTAL) {
+            hand = Hand.OFF_HAND;
         }
+        if (crystalOffHand && p.getOffHandStack().getItem() == net.minecraft.item.Items.END_CRYSTAL) {
+            hand = Hand.OFF_HAND;
+        }
+        mc.interactionManager.interactBlock(p, hand, placeHit);
+        p.swingHand(hand);
         lastCrystalPlace = now;
+    }
+
+    /** Picks the closest obsidian/bedrock block with a free top face near the enemy. */
+    private static net.minecraft.util.hit.BlockHitResult findCrystalPlacement(MinecraftClient mc, PlayerEntity p,
+                                                                              LivingEntity enemy, int mode) {
+        if (mc.world == null) return null;
+        int baseX = (int) Math.floor(enemy.getX());
+        int baseZ = (int) Math.floor(enemy.getZ());
+        int baseY = (int) Math.floor(enemy.getY()) - 1;
+        if (mode == 1) baseY += 2; // head placement
+
+        net.minecraft.util.math.BlockPos best = null;
+        double bestScore = Double.MAX_VALUE;
+        for (int dx = -2; dx <= 2; dx++) {
+            for (int dz = -2; dz <= 2; dz++) {
+                for (int dy = -1; dy <= 1; dy++) {
+                    net.minecraft.util.math.BlockPos pos = new net.minecraft.util.math.BlockPos(
+                            baseX + dx, baseY + dy, baseZ + dz);
+                    Block block = mc.world.getBlockState(pos).getBlock();
+                    if (block != net.minecraft.block.Blocks.OBSIDIAN
+                            && block != net.minecraft.block.Blocks.BEDROCK) continue;
+                    net.minecraft.util.math.BlockPos above = new net.minecraft.util.math.BlockPos(
+                            pos.getX(), pos.getY() + 1, pos.getZ());
+                    if (!mc.world.getBlockState(above).isAir()) continue;
+                    double score = Math.hypot(pos.getX() + 0.5 - enemy.getX(), pos.getZ() + 0.5 - enemy.getZ());
+                    score += 0.35 * Math.hypot(pos.getX() + 0.5 - p.getX(), pos.getZ() + 0.5 - p.getZ());
+                    if (score < bestScore) {
+                        bestScore = score;
+                        best = pos;
+                    }
+                }
+            }
+        }
+        if (best == null) return null;
+        Vec3d hitVec = new Vec3d(best.getX() + 0.5, best.getY() + 1.0, best.getZ() + 0.5);
+        return new net.minecraft.util.hit.BlockHitResult(hitVec, net.minecraft.util.math.Direction.UP, best, false);
     }
 
     private static double crystalBreakScore(PlayerEntity p, EndCrystalEntity crystal) {
@@ -936,6 +1041,7 @@ public final class PypsenFeatures {
 
     private static void tickAutoEat(MinecraftClient mc, PlayerEntity p) {
         if (!autoEatOn || mc.currentScreen != null) return;
+        if (p.isUsingItem()) return; // already eating / drinking
         float hp = p.getHealth() + p.getAbsorptionAmount();
         int food = p.getHungerManager().getFoodLevel();
         if (hp > autoEatHealth && food > autoEatHunger) return;
@@ -1002,7 +1108,11 @@ public final class PypsenFeatures {
     }
 
     private static void handleFakeLag(MinecraftClient mc) {
-        if (!fakeLagOn || packets.isEmpty()) return;
+        if (!fakeLagOn) {
+            if (!packets.isEmpty()) flushPackets();
+            return;
+        }
+        if (packets.isEmpty()) return;
         long delay = (long) Math.max(20L, fakeLagDelay);
         if (System.currentTimeMillis() - lastFlush >= delay) flushPackets();
     }
@@ -1104,7 +1214,7 @@ public final class PypsenFeatures {
 
     // ══════════ CONFIG ══════════
 
-    public static void save(FileWriter w) throws IOException {
+    public static void save(java.io.Writer w) throws IOException {
         w.write("aiAuraOn=" + aiAuraOn + "\n");
         w.write("crystalAuraOn=" + crystalAuraOn + "\n");
         w.write("fakeLagOn=" + fakeLagOn + "\n");
@@ -1162,6 +1272,7 @@ public final class PypsenFeatures {
         w.write("spiderBoost=" + spiderBoost + "\n");
         w.write("noclipStep=" + noclipStep + "\n");
         w.write("aiTrainFile=" + aiTrainFile + "\n");
+        w.write("aiWeights=" + weightsString() + "\n");
         w.write("keyAiAura=" + keyAiAura + "\n");
         w.write("keyCrystalAura=" + keyCrystalAura + "\n");
         w.write("keyFakeLag=" + keyFakeLag + "\n");
@@ -1256,6 +1367,7 @@ public final class PypsenFeatures {
                 case "spiderBoost" -> spiderBoost = Float.parseFloat(val);
                 case "noclipStep" -> noclipStep = Float.parseFloat(val);
                 case "aiTrainFile" -> aiTrainFile = val;
+                case "aiWeights" -> loadWeights(val);
                 case "keyAiAura" -> keyAiAura = Integer.parseInt(val);
                 case "keyCrystalAura" -> keyCrystalAura = Integer.parseInt(val);
                 case "keyFakeLag" -> keyFakeLag = Integer.parseInt(val);
@@ -1597,7 +1709,10 @@ public final class PypsenFeatures {
         }
 
         private void rebuild() {
-            MinecraftClient.getInstance().setScreen(this);
+            // Rebuild in place; setScreen(this) would also recreate the widget
+            // tree but adds an extra removal/init cycle on every click.
+            clearChildren();
+            init();
         }
 
         @Override

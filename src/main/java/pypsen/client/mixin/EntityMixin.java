@@ -19,14 +19,18 @@ public class EntityMixin {
     @Inject(method = "getTargetingMargin", at = @At("RETURN"), cancellable = true)
     private void pypsen$hitbox(CallbackInfoReturnable<Float> cir) {
         if (PypsenClient.hitboxOn && (Object) this instanceof LivingEntity && !((Object) this instanceof ClientPlayerEntity)) {
-            cir.setReturnValue(PypsenClient.hitboxVal);
+            // Keep the expanded raycast box sane; 1000 would hit the whole world.
+            cir.setReturnValue(Math.max(0f, Math.min(3f, PypsenClient.hitboxVal)));
         }
     }
 
     @Inject(method = "getDimensions", at = @At("RETURN"), cancellable = true)
     private void pypsen$getDimensions(EntityPose pose, CallbackInfoReturnable<EntityDimensions> cir) {
         if (PypsenClient.hitboxOn && (Object) this instanceof LivingEntity && !((Object) this instanceof ClientPlayerEntity)) {
-            cir.setReturnValue(cir.getReturnValue().scaled(PypsenClient.hitboxVal));
+            // Scaling collisions by the raw slider value used to create
+            // kilometre-wide boxes and break movement/physics.
+            float scale = Math.max(0.25f, Math.min(2f, PypsenClient.hitboxVal));
+            cir.setReturnValue(cir.getReturnValue().scaled(scale));
         }
     }
 

@@ -25,7 +25,8 @@ public class NetworkMixin {
     @Inject(method = "onExplosion", at = @At("HEAD"), cancellable = true)
     private void pypsen$onExplosion(ExplosionS2CPacket packet, CallbackInfo ci) {
         if (PypsenClient.velocityOn) {
-            // Отменяем отталкивание от взрывов
+            // Explosion knockback is applied together with the visual/sound
+            // packet, so dropping it also keeps the client from being pushed.
             ci.cancel();
         }
     }
