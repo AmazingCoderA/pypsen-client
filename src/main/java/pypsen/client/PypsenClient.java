@@ -247,6 +247,14 @@ public class PypsenClient implements ClientModInitializer {
         return currentTarget;
     }
 
+    public static float getCurrentTps() {
+        return currentTps;
+    }
+
+    public static int getLastPing() {
+        return lastPing;
+    }
+
     // Smooth rotation targets
     private static float targetYaw = 0f;
     private static float targetPitch = 0f;
@@ -256,6 +264,7 @@ public class PypsenClient implements ClientModInitializer {
     public void onInitializeClient() {
         loadConfig();
         PypsenFeatures.clamp();
+        PypsenVisuals.clamp();
         PypsenFeatures.init(MinecraftClient.getInstance());
 
         HudRenderCallback.EVENT.register((ctx, tickDelta) -> {
@@ -386,6 +395,7 @@ public class PypsenClient implements ClientModInitializer {
 
             // ── ADVANCED TARGET VISUALS ──
             PypsenFeatures.render(ctx, mc);
+            PypsenVisuals.render(ctx, mc, tickDelta);
         });
 
         ClientTickEvents.END_CLIENT_TICK.register(mc -> {
@@ -449,6 +459,7 @@ public class PypsenClient implements ClientModInitializer {
                     currentTarget = null;
                     isRotating = false;
                     PypsenFeatures.panic();
+                    PypsenVisuals.panic();
                     mc.worldRenderer.reload();
                 }
                 // Drop stale key-down state (keep the panic key itself so it can toggle back).
@@ -531,6 +542,7 @@ public class PypsenClient implements ClientModInitializer {
                 }
                 if (wasPressed(handle, keyCrasher)) serverCrasherOn = !serverCrasherOn;
                 PypsenFeatures.handleKey(handle);
+                PypsenVisuals.handleKey(handle);
             }
 
             mc.getEntityRenderDispatcher().setRenderHitboxes(hitboxOn && (!hitboxFix || mc.currentScreen == null));
@@ -1686,6 +1698,7 @@ public class PypsenClient implements ClientModInitializer {
             }
 
             PypsenFeatures.tick(mc);
+            PypsenVisuals.tick(mc);
 
             // ── CHUNK ANALYSIS (XRay far scan + Base Finder) ──
             if ((xrayOn && (xrayFarScan || xrayHighlight)) || baseFinderOn) {
@@ -3009,6 +3022,7 @@ public class PypsenClient implements ClientModInitializer {
             writer.write("triggerFov=" + triggerFov + "\n");
             writer.write("friends=" + String.join(",", friends) + "\n");
             PypsenFeatures.save(writer);
+            PypsenVisuals.save(writer);
         } catch (Exception e) {
             e.printStackTrace();
             return;
@@ -3251,7 +3265,10 @@ public class PypsenClient implements ClientModInitializer {
                         friends.clear();
                         if (!val.isEmpty()) friends.addAll(Arrays.asList(val.split(",")));
                     }
-                    default -> PypsenFeatures.load(key, val);
+                    default -> {
+                        PypsenFeatures.load(key, val);
+                        PypsenVisuals.load(key, val);
+                    }
                 }
                 } catch (RuntimeException badLine) {
                     // A single malformed/hand-edited value must not abort the

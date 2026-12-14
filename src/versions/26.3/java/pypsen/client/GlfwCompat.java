@@ -22,6 +22,8 @@ public final class GlfwCompat {
     public static final int GLFW_KEY_V = 86;
     public static final int GLFW_KEY_X = 88;
 
+    public static final int GLFW_MOUSE_BUTTON_LEFT = 0;
+    public static final int GLFW_MOUSE_BUTTON_RIGHT = 1;
     public static final int GLFW_MOUSE_BUTTON_MIDDLE = 2;
     public static final int GLFW_PRESS = 1;
     public static final int GLFW_RELEASE = 0;

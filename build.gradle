@@ -368,6 +368,7 @@ static String transformFor26(String src) {
 	s = s.replaceAll('options\\.getFov\\(\\)\\.getValue\\(\\)\\.floatValue\\(\\)', 'camera.getFov()')
 	s = s.replaceAll('\\bmc\\.camera\\b', 'mc.gameRenderer.mainCamera()')
 	s = s.replaceAll('stack\\.getName\\(\\)', 'stack.getHoverName()')
+	s = s.replaceAll('stack\\.getDamage\\(\\)', 'stack.getDamageValue()')
 	s = s.replaceAll('mc\\.level\\.raycast\\(new RaycastContext\\([^;]*?\\)\\)', 'mc.hitResult')
 
 	// Screen.local "client" field no longer exists in 26.3. The slash guard keeps

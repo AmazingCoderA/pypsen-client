@@ -249,6 +249,7 @@ public final class PypsenFeatures {
         if (!countedKills.add(target.getUuid())) return;
         if (countedKills.size() > 256) countedKills.clear();
         totalKills++;
+        PypsenVisuals.onKill(target);
         killFeed.add("\u00a7cKilled \u00a7f" + target.getName().getString());
         killFeedTime.add(System.currentTimeMillis());
         while (killFeed.size() > 5) {
@@ -724,6 +725,14 @@ public final class PypsenFeatures {
 
     public static int sampleCount() {
         return samplesLoaded + samplesLearned;
+    }
+
+    public static LivingEntity getAiTarget() {
+        return aiTarget;
+    }
+
+    public static long comboLastHit() {
+        return lastHitMarker;
     }
 
     public static void applyPreset(int preset) {
@@ -1466,7 +1475,7 @@ public final class PypsenFeatures {
         private int y = 8;
         private int scroll = 0;
         private int contentHeight = 0;
-        private static final int PAGE_COUNT = 8;
+        private static final int PAGE_COUNT = 9;
 
         public FeaturesScreen(Screen parent) {
             super(Text.literal("Pypsen Advanced Features"));
@@ -1576,7 +1585,7 @@ public final class PypsenFeatures {
                     cycle(x, y, w, "Theme", FX_THEMES, fxTheme, v -> fxTheme = v);
                     bind(x, y, w, "FX Key", keyFx, 7);
                 }
-                default -> {
+                case 7 -> {
                     plusMinusF(x, y, w, "Marker ms", hitMarkerTime, 40f, 800f, 20f, v -> hitMarkerTime = v);
                     plusMinusF(x, y, w, "Flash Alpha", damageFlashAlpha, 0f, 1f, 0.05f, v -> damageFlashAlpha = v);
                     plusMinusF(x, y, w, "Combo ms", comboReset, 500f, 10000f, 250f, v -> comboReset = v);
@@ -1589,6 +1598,29 @@ public final class PypsenFeatures {
                     toggle(x, y, w, "Random Delays", stealthRandomDelays, v -> stealthRandomDelays = v);
                     toggle(x, y, w, "Rotating Name", stealthRotatingName, v -> stealthRotatingName = v);
                     bind(x, y, w, "Stealth Key", keyStealth, 8);
+                }
+                case 8 -> {
+                    toggle(x, y, w, "Visual Overlay 2.0", PypsenVisuals.overlayOn, v -> PypsenVisuals.overlayOn = v);
+                    toggle(x, y, w, "Watermark", PypsenVisuals.watermarkOn, v -> PypsenVisuals.watermarkOn = v);
+                    toggle(x, y, w, "Module List", PypsenVisuals.modListOn, v -> PypsenVisuals.modListOn = v);
+                    toggle(x, y, w, "Radar", PypsenVisuals.radarOn, v -> PypsenVisuals.radarOn = v);
+                    toggle(x, y, w, "Keystrokes", PypsenVisuals.keystrokesOn, v -> PypsenVisuals.keystrokesOn = v);
+                    toggle(x, y, w, "Performance Graph", PypsenVisuals.graphOn, v -> PypsenVisuals.graphOn = v);
+                    toggle(x, y, w, "Notifications", PypsenVisuals.toastsOn, v -> PypsenVisuals.toastsOn = v);
+                    toggle(x, y, w, "Damage Numbers", PypsenVisuals.damageNumbersOn, v -> PypsenVisuals.damageNumbersOn = v);
+                    toggle(x, y, w, "Kill Effects", PypsenVisuals.killEffectsOn, v -> PypsenVisuals.killEffectsOn = v);
+                    toggle(x, y, w, "Motion Trails", PypsenVisuals.trailsOn, v -> PypsenVisuals.trailsOn = v);
+                    toggle(x, y, w, "Held Item HUD", PypsenVisuals.itemHudOn, v -> PypsenVisuals.itemHudOn = v);
+                    toggle(x, y, w, "Target Ring", PypsenVisuals.targetRingOn, v -> PypsenVisuals.targetRingOn = v);
+                    toggle(x, y, w, "Name Tags 2.0", PypsenVisuals.nameTagsOn, v -> PypsenVisuals.nameTagsOn = v);
+                    toggle(x, y, w, "Aurora Background", PypsenVisuals.auroraOn, v -> PypsenVisuals.auroraOn = v);
+                    toggle(x, y, w, "Vignette", PypsenVisuals.vignetteOn, v -> PypsenVisuals.vignetteOn = v);
+                    toggle(x, y, w, "Low HP Pulse", PypsenVisuals.lowHpPulseOn, v -> PypsenVisuals.lowHpPulseOn = v);
+                    toggle(x, y, w, "Hit Splash", PypsenVisuals.hitSplashOn, v -> PypsenVisuals.hitSplashOn = v);
+                    toggle(x, y, w, "Combo Overlay", PypsenVisuals.comboOverlayOn, v -> PypsenVisuals.comboOverlayOn = v);
+                    cycle(x, y, w, "Visual Theme", PypsenVisuals.THEMES, PypsenVisuals.theme, v -> PypsenVisuals.theme = v);
+                    plusMinusF(x, y, w, "Radar Range", PypsenVisuals.radarRange, 16f, 128f, 8f, v -> PypsenVisuals.radarRange = v);
+                    bind(x, y, w, "Overlay Key", PypsenVisuals.keyOverlay, 9);
                 }
             }
             contentHeight = y + scroll;
@@ -1649,6 +1681,7 @@ public final class PypsenFeatures {
                     case 6 -> keyVisualsPro = keyCode;
                     case 7 -> keyFx = keyCode;
                     case 8 -> keyStealth = keyCode;
+                    case 9 -> PypsenVisuals.keyOverlay = keyCode;
                     default -> { }
                 }
                 binding = -1;
